@@ -4,10 +4,19 @@
  * runCheck() is what the time trigger calls. It does one inbox pass, then
  * one stale-lead pass, exactly like the Python run_loop did every 60s.
  *
+ * One email, in order (v2 step b):
+ *   Intake.gs   new inbox mail since the last run, oldest first, plus any
+ *               left over from earlier runs. Read state is never used.
+ *   Filter.gs   free rules drop own mail, auto-replies, bounces, bulk and
+ *               plain no-reply mail before any AI call.
+ *   Sources.gs  who the lead is: the sender, or the buyer inside a portal or
+ *               form notification. Unclear -> the agent reviews it.
+ *   Extractor   one small AI call: is it a lead, and what did they say.
+ *   LeadDB      the lead's row, keyed by the lead's own address.
+ *   Drafting    a draft TO the lead, for the agent to review and send.
+ *
  * Rules carried over from the prototype:
- * - Scans unread OR last-2-days mail (an agent opening a lead's email early
- *   must not make it vanish from the scan).
- * - Skips the agent's own address and anything with the [AutoMyMail]
+ * - Skips the agent's own addresses and anything with the [AutoMyMail]
  *   subject prefix (prevents replying to our own summary emails forever).
  * - "awaiting_confirmation": a short "Sounds good!" reply that arrives while
  *   proposed times are pending is treated as a confirmation, because the
@@ -18,16 +27,21 @@
  * - One run at a time (script lock).
  * - Read/unread state is never touched.
  * - Every AI call is cleared by Guard first: kill switch, daily cap, breaker.
+ * - At most MAX_AI_EMAILS_PER_RUN emails reach the AI per run.
  * - Every email ends one of three ways, never silently:
  *     handled   - drafted, or skipped as not needing a reply (processed);
- *     parked    - failed MAX_ATTEMPTS runs: labeled AutoMyMail/needs-review,
+ *     parked    - AutoMyMail can't tell who the lead is, or it failed
+ *                 MAX_ATTEMPTS runs: labeled AutoMyMail/needs-review,
  *                 processed, and the agent is emailed;
- *     waiting   - a temporary failure, the cap, a pause, or the time budget
- *                 stopped it; the next run picks it up.
+ *     waiting   - a temporary failure, the cap, a pause, the time budget or
+ *                 the per-run AI limit stopped it; the next run picks it up.
  */
 
 var PROCESSED_TAB = "processed";
 var SYSTEM_PREFIX = "[AutoMyMail]";
+var PROCESSED_KEEP_DAYS = 14;
+var PROP_PROCESSED_PRUNED_ON = "AMM_PROCESSED_PRUNED_ON";
+var DRAFTER_MAX_BODY = 6000;
 
 function getProcessedIds_() {
   var tab = getSheet_().getSheetByName(PROCESSED_TAB);
@@ -39,8 +53,34 @@ function getProcessedIds_() {
   return set;
 }
 
+/**
+ * Gmail ids are hex. One that happens to be all digits would be stored as a
+ * number and lose precision, and the email would be handled again every
+ * run: the apostrophe keeps it text.
+ */
 function markAsProcessed_(messageId) {
-  getSheet_().getSheetByName(PROCESSED_TAB).appendRow([String(messageId), new Date().toISOString()]);
+  getSheet_().getSheetByName(PROCESSED_TAB).appendRow([textCell_(messageId), new Date(ammNow_()).toISOString()]);
+}
+
+/**
+ * Once a day, drops processed-tab rows older than PROCESSED_KEEP_DAYS. Rows
+ * are appended in time order, so the old ones are at the top. (Intake only
+ * ever looks back 2 days, so 14 days of ids is plenty.)
+ */
+function pruneProcessed_() {
+  var p = PropertiesService.getScriptProperties();
+  var today = guardToday_();
+  if (p.getProperty(PROP_PROCESSED_PRUNED_ON) === today) return;
+  var tab = getSheet_().getSheetByName(PROCESSED_TAB);
+  var last = tab.getLastRow();
+  if (last >= 2) {
+    var cutoff = ammNow_() - PROCESSED_KEEP_DAYS * 864e5;
+    var times = tab.getRange(2, 2, last - 1, 1).getValues();
+    var n = 0;
+    while (n < times.length && new Date(times[n][0]).getTime() < cutoff) n++;
+    if (n) tab.deleteRows(2, n);
+  }
+  p.setProperty(PROP_PROCESSED_PRUNED_ON, today);
 }
 
 function extractEmailAddress_(fromHeader) {
@@ -48,31 +88,39 @@ function extractEmailAddress_(fromHeader) {
   return (m ? m[1] : String(fromHeader)).trim().toLowerCase();
 }
 
-/** Up to 20 candidate messages: unread OR from the last 2 days. */
-function getRecentEmails_() {
-  var threads = GmailApp.search("in:inbox (is:unread OR newer_than:2d)", 0, 20);
-  var emails = [];
-  threads.forEach(function (t) {
-    t.getMessages().forEach(function (m) {
-      if (emails.length >= 20) return;
-      emails.push({
-        id: m.getId(),
-        threadId: t.getId(),
-        thread: t,
-        message: m,
-        sender: m.getFrom(),
-        subject: m.getSubject() || "(no subject)",
-        messageIdHeader: m.getHeader("Message-ID"),
-        body: m.getPlainBody() || "(no plain text body found)"
-      });
-    });
-  });
-  return emails;
-}
-
-function getAgentEmail_() {
-  return (PropertiesService.getScriptProperties().getProperty("AGENT_EMAIL") ||
-    Session.getActiveUser().getEmail()).toLowerCase();
+/**
+ * What the rules need to know about this mailbox:
+ * - agentAddresses: every address that is the agent's own. From AGENT_EMAIL,
+ *   AGENT_ALIASES (comma-separated), the script's user and the Gmail
+ *   profile, so own mail is recognized even when one of them is blank (B6).
+ * - sourceDomains: lead portals (Filter.gs defaults + LEAD_SOURCE_DOMAINS).
+ * - blocked: BLOCK_SENDERS, addresses or domains never treated as leads
+ *   (family, school, work).
+ */
+function buildMailContext_() {
+  var props = PropertiesService.getScriptProperties();
+  var list = function (name) {
+    return String(props.getProperty(name) || "").split(",")
+      .map(function (x) { return x.trim().toLowerCase(); }).filter(Boolean);
+  };
+  var agent = {};
+  var add = function (a) { a = String(a || "").trim().toLowerCase(); if (a) agent[a] = true; };
+  add(props.getProperty("AGENT_EMAIL"));
+  list("AGENT_ALIASES").forEach(add);
+  try { add(Session.getActiveUser().getEmail()); } catch (e) { /* blank on some accounts */ }
+  try { add(Session.getEffectiveUser().getEmail()); } catch (e) { /* same */ }
+  try { add(Gmail.Users.getProfile("me").emailAddress); } catch (e) {
+    Logger.log("(Could not read the Gmail profile: " + e.message + ")");
+  }
+  if (!Object.keys(agent).length) {
+    throw new Error("AutoMyMail can't tell which email address is yours, so it can't tell your own " +
+      "mail from a lead's. Set AGENT_EMAIL in Script Properties.");
+  }
+  return {
+    agentAddresses: agent,
+    sourceDomains: DEFAULT_LEAD_SOURCE_DOMAINS.concat(list("LEAD_SOURCE_DOMAINS")),
+    blocked: list("BLOCK_SENDERS")
+  };
 }
 
 /**
@@ -82,14 +130,17 @@ function getAgentEmail_() {
  */
 function processNewEmails(run) {
   run = (run && run.startMs) ? run : guardBeginRun_(); // a trigger would pass an event object
-  var agentEmail = getAgentEmail_();
+  run.aiEmails = run.aiEmails || 0;
+  var ctx = buildMailContext_();
+  pruneProcessed_();
   var processed = getProcessedIds_();
-  var recentEmails = getRecentEmails_();
+  var pending = intakeRefreshPending_(processed);
   var newCount = 0;
+  var deferred = 0;
 
-  for (var i = 0; i < recentEmails.length; i++) {
-    var email = recentEmails[i];
-    if (processed[email.id]) continue; // already handled
+  for (var i = 0; i < pending.length; i++) {
+    var id = pending[i];
+    if (processed[id]) continue;
 
     var stop = guardShouldStop_(run);
     if (stop) {
@@ -97,16 +148,23 @@ function processNewEmails(run) {
       break;
     }
 
-    newCount++;
-    Logger.log("NEW EMAIL from " + email.sender + " | " + email.subject);
+    var email = null;
     try {
-      handleEmail_(email, agentEmail);
-      markAsProcessed_(email.id);
-      processed[email.id] = true;
-      guardClearAttempts_("msg_" + email.id);
+      email = intakeLoadEmail_(id);
+      if (email) {
+        newCount++;
+        Logger.log("NEW EMAIL from " + email.sender + " | " + email.subject);
+        if (handleEmail_(email, ctx, run) === "deferred") {
+          deferred++;
+          continue;
+        }
+      }
+      markAsProcessed_(id);
+      processed[id] = true;
+      guardClearAttempts_("msg_" + id);
     } catch (e) {
-      var outcome = guardHandleFailure_("msg_" + email.id, e, function (err, attempts) {
-        parkEmail_(email, processed, err, attempts);
+      var outcome = guardHandleFailure_("msg_" + id, e, function (err, attempts) {
+        parkEmail_(email, id, processed, err, attempts);
       });
       if (outcome === "blocked" || outcome === "fatal" || outcome === "retriable") {
         guardStopRun_(run, outcome);
@@ -114,46 +172,70 @@ function processNewEmails(run) {
     }
   }
 
+  intakeSavePending_(pending.filter(function (pid) { return !processed[pid]; }));
+  if (deferred) Logger.log(deferred + " email(s) wait for the next run (MAX_AI_EMAILS_PER_RUN).");
   if (newCount === 0) Logger.log("No new emails.");
   return newCount;
 }
 
 /**
- * Everything AutoMyMail does with one email. Returns normally when the email
- * is handled (drafted or deliberately skipped). Throws a classified error
- * otherwise (see ammError_ in Guard.gs); the caller decides what happens next.
+ * Everything AutoMyMail does with one email. Returns "filtered", "skipped"
+ * or "drafted" when the email is handled, and "deferred" when it needs the
+ * AI but this run's MAX_AI_EMAILS_PER_RUN is used up. Throws a classified
+ * error otherwise (see ammError_ in Guard.gs); the caller decides what
+ * happens next.
  */
-function handleEmail_(email, agentEmail) {
-  var leadEmail = extractEmailAddress_(email.sender);
-
-  var isSelfSent = (leadEmail === agentEmail);
-  var isSystemEmail = email.subject.indexOf(SYSTEM_PREFIX) === 0;
-  if (isSelfSent || isSystemEmail) {
-    Logger.log("(Skipping - this is our own system email, not a real lead)");
-    return;
+function handleEmail_(email, ctx, run) {
+  var verdict = filterEmail_(email, ctx);
+  if (!verdict.pass) {
+    Logger.log("(Skipping without an AI call: " + verdict.reason + ")");
+    return "filtered";
   }
+  if (run.aiEmails >= guardSetting_("MAX_AI_EMAILS_PER_RUN")) return "deferred";
+  run.aiEmails++;
+
+  // Who the lead is: the sender, or the buyer named in a portal/form email.
+  var contact = resolveContact_(email, ctx);
+  var leadEmail = contact.status === "resolved" ? contact.email : "";
+  Logger.log("Contact: " + contact.status + (leadEmail ? " " + leadEmail + " (" + contact.source + ")" : ""));
 
   // State BEFORE extraction: were proposed times already sent and not
   // yet confirmed? The classifier only sees this one email, so a bare
   // "Sounds good, thanks!" looks like "closing" to it — the
   // orchestration layer catches the real meaning with this context.
-  var previousProfile = getLead(leadEmail);
+  var previousProfile = leadEmail ? getLead(leadEmail) : emptyProfile_("");
   var alreadyNotified = previousProfile.confirming_notified;
   var awaitingConfirmation = previousProfile.times_proposed && !alreadyNotified;
 
   // Throws instead of guessing if the AI call fails or its answer is unusable.
-  var result = extractLeadInfo(email.body);
+  var result = extractLeadInfo(buildExtractorInput_(email));
   Logger.log("Extracted: " + JSON.stringify(result));
 
   if (result.intent === "unrelated" ||
       (result.intent === "closing" && !awaitingConfirmation)) {
     Logger.log("(Skipping - not something that needs a reply drafted)");
-    return;
+    return "skipped";
   }
 
+  // A lead, but no single address to answer: never guess (A1, B17).
+  if (!leadEmail) {
+    throw ammError_("review", "it couldn't tell who to reply to (" + contact.reason + ")" +
+      (contact.name ? ". Name in the email: " + contact.name : "") +
+      (contact.phone ? ". Phone in the email: " + contact.phone : ""));
+  }
+
+  // Where the draft goes. A person's own email (or their Reply-To) is
+  // answered in its thread. A portal/form notification or a teammate's
+  // forward isn't a conversation with the lead: answer in the lead's
+  // existing thread if there is one, else start a new one.
+  var inThread = contact.source === "direct" || contact.source === "reply_to";
+  var threadId = inThread ? email.threadId : previousProfile.last_thread_id;
+  var messageId = inThread ? email.messageIdHeader : previousProfile.last_message_id;
+  var subject = inThread ? email.subject : (previousProfile.last_subject || newThreadSubject_(result));
+  var emailText = drafterEmailText_(email);
+
   // Merge into the lead's full stored profile (memory spans threads).
-  var profile = upsertLead(leadEmail, result, email.body,
-    email.threadId, email.messageIdHeader, email.subject);
+  var profile = upsertLead(leadEmail, result, emailText, threadId, messageId, subject, contact);
   Logger.log("Full profile: " + JSON.stringify(profile));
 
   var replyText;
@@ -166,17 +248,20 @@ function handleEmail_(email, agentEmail) {
     proposingTimes = true;
   } else if (profile.times_proposed) {
     Logger.log("Times already proposed earlier - short acknowledgment only...");
-    replyText = draftConfirmationAck(profile, email.body);
+    replyText = draftConfirmationAck(profile, emailText);
   } else {
     Logger.log("Drafting reply using FULL profile (not just this one email)...");
-    replyText = draftReply(profile, email.body);
+    replyText = draftReply(profile, emailText);
   }
   if (!replyText) throw ammError_("item", "the drafted reply came back empty");
 
-  var draft = createDraftReply_(leadEmail, email.subject, replyText,
-    email.threadId, email.messageIdHeader);
+  var draft = createDraftReply_(leadEmail, subject, replyText, threadId, messageId);
   // The Advanced Gmail service returns a plain Draft resource: use .id.
-  Logger.log("Draft created in Gmail (draft id: " + (draft && draft.id) + ")");
+  Logger.log("Draft created in Gmail (draft id: " + (draft && draft.id) + ") to " + leadEmail);
+  if (!threadId && draft && draft.message && draft.message.threadId) {
+    // A new conversation: later drafts and follow-ups go in this thread.
+    setLeadThread(leadEmail, draft.message.threadId, subject);
+  }
 
   // Only after the draft exists, so a failed draft is retried as a proposal.
   if (proposingTimes) markTimesProposed(leadEmail);
@@ -193,32 +278,55 @@ function handleEmail_(email, agentEmail) {
     markConfirmingNotified(leadEmail);
     Logger.log("Agent notified with complete lead summary.");
   }
+  return "drafted";
 }
 
-/** Gives up on an email after MAX_ATTEMPTS: label, mark processed, alert. */
-function parkEmail_(email, processed, err, attempts) {
+/** The lead's email for the drafter: quoted replies stripped, length capped. */
+function drafterEmailText_(email) {
+  var text = stripQuoted_(email.body);
+  if (text.length > DRAFTER_MAX_BODY) text = text.slice(0, DRAFTER_MAX_BODY) + "\n[...]";
+  return text || "(no text in this email)";
+}
+
+/** Subject for a first email to a lead found in a portal/form notification. */
+function newThreadSubject_(result) {
+  var ref = String(result.property_reference || "").replace(/\s+/g, " ").trim();
+  if (ref && ref.length <= 60) return "About " + ref;
+  return "Your home search";
+}
+
+/**
+ * Hands an email to the agent: label, mark processed, alert. Called when
+ * AutoMyMail can't tell who the lead is ("review"), or after MAX_ATTEMPTS
+ * failed runs. `email` is null if the message couldn't be opened.
+ */
+function parkEmail_(email, id, processed, err, attempts) {
   try {
-    guardLabelNeedsReview_(email.thread);
+    if (email) guardLabelNeedsReview_(email.thread);
   } catch (e) {
     Logger.log("(Could not add the needs-review label: " + e.message + ")");
   }
   try {
-    markAsProcessed_(email.id);
-    processed[email.id] = true;
+    markAsProcessed_(id);
+    processed[id] = true;
   } catch (e) {
     Logger.log("(Could not mark the parked email processed: " + e.message + ")");
   }
-  guardAlert_("needs_review", "An email needs your review", [
-    "AutoMyMail tried " + attempts + " times and couldn't finish this email, so it stopped trying.",
-    "No reply was drafted. Please answer it yourself.",
-    "",
-    "From: " + email.sender,
-    "Subject: " + email.subject,
-    "Last error: " + err.message,
-    "",
-    "In Gmail, it's under the label AutoMyMail/needs-review.",
-    "(You get at most one of these alerts an hour. The label shows every parked email.)"
-  ].join("\n"));
+  var review = ammErrorKind_(err) === "review";
+  var what = email
+    ? ["From: " + email.sender, "Subject: " + email.subject]
+    : ["(The message itself couldn't be opened. Gmail id: " + id + ")"];
+  var intro = review
+    ? ["This looks like a lead, but AutoMyMail " + err.message + ".",
+       "It didn't draft anything, so nothing can go to the wrong person. Please answer it yourself."]
+    : ["AutoMyMail tried " + attempts + " times and couldn't finish this email, so it stopped trying.",
+       "No reply was drafted. Please answer it yourself."];
+  var tail = review ? [] : ["Last error: " + err.message];
+  guardAlert_(review ? "needs_review_contact" : "needs_review",
+    review ? "A lead needs your review" : "An email needs your review",
+    intro.concat([""], what, tail, ["",
+      "In Gmail, it's under the label AutoMyMail/needs-review.",
+      "(You get at most one of these alerts an hour. The label shows every parked email.)"]).join("\n"));
 }
 
 /**

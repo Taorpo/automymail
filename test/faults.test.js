@@ -93,7 +93,8 @@ test("F04 persistent 429: retried each run, breaker pauses on the 5th error, not
   assert.equal(h.state.fetches.length, 5);
   assert.equal(h.processedIds().length, 0, "nothing processed or parked");
   assert.equal(h.alerts(/paused itself/).length, 1);
-  assert.equal(h.attempts(firstMessage(ts[0]).getId()), 2);
+  // Oldest first: ts[2] is the one tried every run.
+  assert.equal(h.attempts(firstMessage(ts[2]).getId()), 2);
   sideEffectRules(h, ts);
 });
 
@@ -136,18 +137,18 @@ test("F07 draft creation keeps failing: billed at most 3 times, then parked, lab
 
 test("F08 unusable extractor output for one email doesn't block the next email", () => {
   const ts = threadsOf(2);
-  // ts[0] is the newest thread, so it is handled first; its extraction is garbage.
-  const badBody = firstMessage(ts[0]).getPlainBody();
+  // ts[1] is the oldest thread, so it is handled first; its extraction is garbage.
+  const badBody = firstMessage(ts[1]).getPlainBody();
   const h = setup({ threads: ts, claude: (c) => {
     if (c.kind !== "extract") return { text: "Thanks.\n\nTalk soon," };
-    return c.user === badBody ? { text: "not json" } : { text: extraction({ area: "Oviedo" }) };
+    return c.user.includes(badBody) ? { text: "not json" } : { text: extraction({ area: "Oviedo" }) };
   } });
   h.runs(1);
   assert.equal(h.processedIds().length, 1, "the good email was handled in the same run");
   assert.equal(h.state.drafts.length, 1);
   h.runs(2);
   assert.equal(h.processedIds().length, 2, "the bad one is parked after 3 attempts");
-  assert.deepEqual(ts[0]._labels, ["AutoMyMail/needs-review"]);
+  assert.deepEqual(ts[1]._labels, ["AutoMyMail/needs-review"]);
   assert.equal(h.state.drafts.length, 1, "never drafted off a bad extraction");
   sideEffectRules(h, ts);
 });

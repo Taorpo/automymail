@@ -86,11 +86,14 @@ function draftFollowUp(leadProfile) {
 }
 
 /**
- * Creates a Gmail draft that replies inside the original thread.
+ * Creates a Gmail draft: a reply inside the thread when there is one, or a
+ * new email.
  * (Port of create_draft.py — raw MIME so In-Reply-To/References thread it.)
  */
 function createDraftReply_(toEmail, subject, bodyText, threadId, originalMessageId) {
-  if (!/^re:/i.test(subject)) subject = "Re: " + subject;
+  // A reply in a thread gets "Re:". A first email to a lead found in a
+  // portal/form notification starts a new thread with a plain subject.
+  if ((threadId || originalMessageId) && !/^re:/i.test(subject)) subject = "Re: " + subject;
 
   var lines = [
     "To: " + toEmail,
@@ -140,8 +143,8 @@ function buildSummaryText_(profile, leadEmail, triggerReason) {
  * showing time. Never sent to a lead. (Port of agent_summary.py)
  */
 function sendAgentSummary(leadProfile, leadEmail, triggerReason) {
-  var agentEmail = PropertiesService.getScriptProperties().getProperty("AGENT_EMAIL") ||
-    Session.getActiveUser().getEmail();
+  var agentEmail = guardAgentEmail_();
+  if (!agentEmail) throw ammError_("item", "no agent address to send the summary to; set AGENT_EMAIL");
   GmailApp.sendEmail(
     agentEmail,
     "[AutoMyMail] Showing confirmed: " + leadEmail,

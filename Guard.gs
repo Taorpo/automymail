@@ -177,7 +177,8 @@ function guardStatus_() {
     date: guardToday_(),
     spentTodayUsd: Math.round(guardSpentToday_() * 1e6) / 1e6,
     dailyCapUsd: guardSetting_("DAILY_CAP_USD"),
-    consecutiveApiErrors: Number(guardProps_().getProperty(PROP_ERRORS) || 0)
+    consecutiveApiErrors: Number(guardProps_().getProperty(PROP_ERRORS) || 0),
+    emailsWaiting: intakeLoadPending_().length
   };
 }
 

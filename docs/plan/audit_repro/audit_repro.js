@@ -27,13 +27,15 @@ const extractNewLead = (fields) => (call) => (call.kind === "extract"
     return extractNewLead(n === 1 ? { area: "Winter Park", budget: "$350k" } : { area: "Lake Nona", budget: "$600k" })(c);
   } });
   h.run("processNewEmails()");
-  const leads = h.state.ss.getSheetByName("leads").rows.slice(1);
+  // h.leadRows() shows cells as Sheets displays them (no leading apostrophe).
+  const leads = h.leadRows();
   const keys = leads.map((r) => r[0]);
+  const areaCol = h.leadHeaders().indexOf("area");
   const toLines = h.state.drafts.map((d) => d.raw.split("\r\n").find((l) => l.indexOf("To: ") === 0));
   const extractorSawSender = h.state.fetches.filter((f) => f.kind === "extract").some((f) => f.user.indexOf("noreply") !== -1);
   report("portal lead keyed on From, leads merged, draft to no-reply",
     keys.length === 1 && keys[0] === "leads-noreply@portal.example" && toLines.every((l) => l === "To: leads-noreply@portal.example"),
-    "lead rows=" + JSON.stringify(keys) + " area after 2nd lead=" + JSON.stringify(leads[0] && leads[0][1]) +
+    "lead rows=" + JSON.stringify(keys) + " area of first row=" + JSON.stringify(leads[0] && leads[0][areaCol]) +
     " draft To lines=" + JSON.stringify(toLines) + " extractor saw sender/Reply-To: " + extractorSawSender);
 })();
 
@@ -49,7 +51,7 @@ const extractNewLead = (fields) => (call) => (call.kind === "extract"
   longMsgs.slice(0, 20).forEach((m) => h.run("markAsProcessed_('" + m._id + "')"));
   h.run("processNewEmails()");
   h.run("processNewEmails()");
-  const processedIds = h.state.ss.getSheetByName("processed").rows.slice(1).map((r) => r[0]);
+  const processedIds = h.processedIds();
   report("21st message of a thread is never processed (cap counts processed mail)",
     processedIds.indexOf(newInLong._id) === -1 && h.state.fetches.length === 0,
     "API calls over 2 runs=" + h.state.fetches.length + ", new message processed=" + (processedIds.indexOf(newInLong._id) !== -1));
@@ -69,7 +71,7 @@ const extractNewLead = (fields) => (call) => (call.kind === "extract"
   const h = build({ threads, claude: extractNewLead({ area: "Apopka" }) });
   old.forEach((m) => h.run("markAsProcessed_('" + m._id + "')"));
   for (let r = 0; r < 3; r++) h.run("processNewEmails()");
-  const processedIds = h.state.ss.getSheetByName("processed").rows.slice(1).map((r) => r[0]);
+  const processedIds = h.processedIds();
   report("new lead in 5th-most-recent thread never seen while 4 newer threads hold 24 msgs",
     processedIds.indexOf(lead._id) === -1,
     "lead processed after 3 runs=" + (processedIds.indexOf(lead._id) !== -1) + ", drafts=" + h.state.drafts.length);
@@ -130,7 +132,8 @@ const extractNewLead = (fields) => (call) => (call.kind === "extract"
     catch (e) { failedAt = i; break; }
   }
   report("lead's conversation_history cell exceeds 50k chars and every later email for that lead fails",
-    failedAt > 0, "upsert first throws at email #" + failedAt + " (each ~700 chars new text + quoted history)");
+    failedAt > 0, (failedAt > 0 ? "upsert first throws at email #" + failedAt : "no upsert failed in 40 emails") +
+      " (each ~700 chars new text + quoted history)");
 })();
 
 // 7. Stale-lead pass: draft creation fails after a billed Sonnet call; retried every run forever.
@@ -182,9 +185,12 @@ const extractNewLead = (fields) => (call) => (call.kind === "extract"
 (function () {
   const h = build();
   const p = h.run("upsertLead('hal@buyer.example', {budget: '=HYPERLINK(\"https://evil.example\",\"350k\")', notes: '+1 407 555 0100'}, 'b', 't', 'm', 's')");
-  const row = h.state.ss.getSheetByName("leads").rows[1];
+  // Raw values as written: a leading apostrophe makes Sheets store the rest as text.
+  const tab = h.state.ss.getSheetByName("leads");
+  const row = tab.rows[1];
+  const cell = (name) => JSON.stringify(row[tab.rows[0].indexOf(name)]);
   report("untrusted extracted text is written to Sheets unescaped (formula/number coercion)",
-    row.some((v) => typeof v === "string" && v[0] === "="), "budget cell=" + JSON.stringify(row[2]) + ", notes cell=" + JSON.stringify(row[17]));
+    row.some((v) => typeof v === "string" && /^[=+\-@]/.test(v)), "budget cell=" + cell("budget") + ", notes cell=" + cell("notes"));
 })();
 
 // 12. Extractor input size is unbounded (full plain body incl. quoted history) and the prompt cache is below the Haiku minimum.
