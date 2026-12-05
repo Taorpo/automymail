@@ -146,7 +146,8 @@ const extractNewLead = (fields) => (call) => (call.kind === "extract"
   for (let run = 0; run < 6; run++) h.run("runCheck()");
   const sonnet = h.state.fetches.filter((f) => f.kind === "draft").length;
   report("stale follow-up re-bills Sonnet every 10 min when draft creation fails",
-    sonnet === 6, "billed Sonnet calls in 6 runs (1 hour)=" + sonnet + " -> ~" + (sonnet * 24) + "/day for one stuck lead, no alert");
+    sonnet === 6, "billed Sonnet calls in 6 runs (1 hour)=" + sonnet + ", alerts to the agent=" + h.state.sent.length +
+      (sonnet === 6 ? " -> ~144/day for one stuck lead" : ""));
 })();
 
 // 8. Empty calendar: times_proposed is set even though no times were offered.
