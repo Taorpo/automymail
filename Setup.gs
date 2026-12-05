@@ -12,7 +12,9 @@
  *      Properties (never in the code).
  *   5. Run the test functions below with synthetic emails — no real lead
  *      gets a reply until YOU approve cutover.
- *   6. Run installTriggers() — starts the free 10-minute check loop.
+ *   6. Set DAILY_CAP_USD in Script Properties if $1/day doesn't suit you,
+ *      then run installTriggers() to start the 10-minute check loop.
+ *      Pause any time with pauseAutoMyMail(); see Guard.gs.
  */
 
 function setup() {
@@ -53,7 +55,7 @@ function setAgentEmail(email) {
 function installTriggers() {
   uninstallTriggers();
   ScriptApp.newTrigger("runCheck").timeBased().everyMinutes(10).create();
-  Logger.log("Installed: runCheck every 10 minutes. Free forever — no server.");
+  Logger.log("Installed: runCheck every 10 minutes. Daily AI cap: $" + guardSetting_("DAILY_CAP_USD") + ".");
 }
 
 function uninstallTriggers() {
