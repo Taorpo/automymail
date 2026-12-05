@@ -132,7 +132,8 @@ test("G11 alerts are throttled per kind for ALERT_THROTTLE_MIN", () => {
 });
 
 test("G12 with no known agent address, an alert is logged and nothing throws", () => {
-  const h = guard({ activeUser: "" });
+  // Step b: a blank active user alone isn't enough; the Gmail profile is the last fallback.
+  const h = guard({ activeUser: "", effectiveUser: "", profileEmail: "" });
   assert.equal(h.run("guardAlert_('paused', 's', 'b')"), false);
   assert.equal(h.state.sent.length, 0);
   assert.ok(h.state.logs.some((l) => /AGENT_EMAIL/.test(l)));

@@ -17,6 +17,9 @@
  * - Alerts. Plain emails to the agent, throttled per kind.
  * - Time budget. No new work starts after RUN_BUDGET_SEC, so a run never hits
  *   Apps Script's 6-minute limit halfway through an email.
+ * - AI emails per run. At most MAX_AI_EMAILS_PER_RUN emails reach the AI in
+ *   one run; the rest wait for the next run. A flood of mail is spread out
+ *   instead of spending the day's cap in one burst.
  *
  * Every setting can be overridden in Script Properties (same name).
  */
@@ -28,7 +31,8 @@ var GUARD_DEFAULTS = {
   MAX_ATTEMPTS: 3,          // runs, per email or follow-up
   BREAKER_THRESHOLD: 5,     // API errors in a row before pausing
   ALERT_THROTTLE_MIN: 60,   // at most one alert of each kind per hour
-  RUN_BUDGET_SEC: 270       // stop starting new work at 4.5 of the 6 minutes
+  RUN_BUDGET_SEC: 270,      // stop starting new work at 4.5 of the 6 minutes
+  MAX_AI_EMAILS_PER_RUN: 15 // ~3 AI calls each; well inside the time budget
 };
 
 // USD per million tokens: [input, output]. Source:
@@ -77,7 +81,7 @@ function guardToday_() { return guardDateKey_(ammNow_()); }
 /* ------------------------------------------------------------------ */
 
 /**
- * Every failure is one of four kinds, and the kind decides what happens:
+ * Every failure is one of five kinds, and the kind decides what happens:
  *   blocked   - paused, or over today's cap. Stop the run. The email isn't
  *               at fault, so nothing is counted against it.
  *   fatal     - a setup problem (bad key, retired model) or the breaker
@@ -86,6 +90,9 @@ function guardToday_() { return guardDateKey_(ammNow_()); }
  *               again next run (counts as one attempt for the email).
  *   item      - something about this one email (unusable AI output, draft
  *               or sheet write failed). Count an attempt, move on to the next.
+ *   review    - AutoMyMail can't safely act on this email and retrying won't
+ *               help (e.g. it can't tell who the lead is). Park it now for
+ *               the agent.
  * Errors without a kind (plain exceptions) are treated as "item".
  */
 function ammError_(kind, message) {
@@ -287,6 +294,11 @@ function guardHandleFailure_(attemptKey, err, park) {
   var kind = ammErrorKind_(err);
   Logger.log("ERROR (" + kind + "): " + err.message);
   if (kind === "blocked" || kind === "fatal") return kind;
+  if (kind === "review") {
+    guardClearAttempts_(attemptKey);
+    park(err, 0);
+    return "parked";
+  }
   var n = guardBumpAttempts_(attemptKey);
   var max = guardSetting_("MAX_ATTEMPTS");
   if (n >= max) {
@@ -309,10 +321,24 @@ function guardLabelNeedsReview_(thread) {
 /* Alerts                                                              */
 /* ------------------------------------------------------------------ */
 
+/**
+ * Where alerts and summaries go: AGENT_EMAIL, else the script's user, else
+ * the Gmail account itself (the active user can be blank, audit B6).
+ */
 function guardAgentEmail_() {
-  var fromProp = guardProps_().getProperty("AGENT_EMAIL");
-  var email = fromProp || Session.getActiveUser().getEmail() || "";
-  return String(email).trim();
+  var tries = [
+    function () { return guardProps_().getProperty("AGENT_EMAIL"); },
+    function () { return Session.getActiveUser().getEmail(); },
+    function () { return Session.getEffectiveUser().getEmail(); },
+    function () { return Gmail.Users.getProfile("me").emailAddress; }
+  ];
+  for (var i = 0; i < tries.length; i++) {
+    try {
+      var e = String(tries[i]() || "").trim();
+      if (e) return e;
+    } catch (err) { /* try the next source */ }
+  }
+  return "";
 }
 
 /**
