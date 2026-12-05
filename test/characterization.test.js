@@ -122,11 +122,19 @@ test("C14 thread id, Message-ID and subject keep their old values when the new e
   assert.equal(p.last_subject, "Homes in Oviedo");
 });
 
-test("C15 conversation history appends each email body in order", () => {
+// v2 (audit B1): the unbounded conversation_history list became a rolling
+// summary of the last 3 emails, so a long thread can't outgrow its cell.
+test("C15 summary keeps the last 3 emails in order, one dated line each, quotes stripped", () => {
   const h = build();
   upsert(h, "a@b.example", {}, "first");
-  const p = upsert(h, "a@b.example", {}, "second");
-  assert.deepEqual(p.conversation_history, ["first", "second"]);
+  upsert(h, "a@b.example", {}, "second\nline two");
+  upsert(h, "a@b.example", {}, "third\n\nOn Mon, Dec 7, 2026 at 9:00 AM Cam <c@x.example> wrote:\n> old");
+  const p = upsert(h, "a@b.example", {}, "fourth");
+  const lines = p.summary.split("\n");
+  assert.equal(lines.length, 3);
+  assert.match(lines[0], /^\d{4}-\d{2}-\d{2}: second line two$/);
+  assert.match(lines[1], /: third$/);
+  assert.match(lines[2], /: fourth$/);
 });
 
 test("C16 unknown email returns an empty profile with false flags", () => {
@@ -135,7 +143,7 @@ test("C16 unknown email returns an empty profile with false flags", () => {
   assert.equal(p.email, "nobody@buyer.example");
   assert.equal(p.ready_to_book, false);
   assert.equal(p.times_proposed, false);
-  assert.deepEqual(p.conversation_history, []);
+  assert.equal(p.summary, "");
 });
 
 test("C17 boolean flags round-trip through the sheet as TRUE/FALSE text", () => {
@@ -158,7 +166,7 @@ test("C18 stale leads: ready, times proposed, unconfirmed, not followed up, olde
   const tab = h.state.ss.getSheetByName("leads");
   const col = tab.rows[0].indexOf("last_updated");
   const old = new Date(Date.now() - 3 * 864e5).toISOString();
-  tab.rows.slice(1).forEach((r) => { if (r[0] !== "fresh@x.example") r[col] = old; });
+  tab.rows.slice(1).forEach((r) => { if (h.shown(r[0]) !== "fresh@x.example") r[col] = old; });
   const stale = plain(h.run("getStaleReadyLeads(2)")).map((p) => p.email);
   assert.deepEqual(stale, ["stale@x.example"]);
 });

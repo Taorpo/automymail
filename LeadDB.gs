@@ -12,12 +12,22 @@
 
 var LEADS_TAB = "leads";
 var LEAD_COLUMNS = [
-  "email", "area", "budget", "timeline", "property_type", "availability",
+  "email", "name", "phone", "source",
+  "area", "budget", "timeline", "property_type", "availability",
   "property_reference", "must_haves", "ready_to_book", "confirming_notified",
   "times_proposed", "follow_up_sent", "listing_link_pending", "last_updated",
-  "last_thread_id", "last_message_id", "last_subject", "notes",
-  "conversation_history"
+  "last_thread_id", "last_message_id", "last_subject", "notes", "summary",
+  "first_seen_at", "last_inbound_at"
 ];
+var LEAD_FLAGS = ["ready_to_book", "confirming_notified", "times_proposed",
+  "follow_up_sent", "listing_link_pending"];
+
+// The rolling summary: the last few emails, trimmed, so a long thread can
+// never outgrow a cell (audit B1). The old conversation_history column, if
+// a sheet has one, is no longer read or written.
+var SUMMARY_SNIPPETS = 3;
+var SUMMARY_SNIPPET_CHARS = 300;
+var SUMMARY_MAX_CHARS = 1000;
 
 function getSheet_() {
   var id = PropertiesService.getScriptProperties().getProperty("LEAD_SHEET_ID");
@@ -37,38 +47,60 @@ function columnIndex_(tab) {
   return map;
 }
 
+/** Adds any LEAD_COLUMNS header an older sheet doesn't have, at the end. */
+function ensureLeadColumns_(tab) {
+  var colIdx = columnIndex_(tab);
+  var missing = LEAD_COLUMNS.filter(function (name) { return colIdx[name] === undefined; });
+  if (!missing.length) return colIdx;
+  var width = tab.getLastColumn();
+  var short = width + missing.length - tab.getMaxColumns();
+  if (short > 0) tab.insertColumnsAfter(tab.getMaxColumns(), short);
+  tab.getRange(1, width + 1, 1, missing.length).setValues([missing]);
+  return columnIndex_(tab);
+}
+
+/**
+ * How a value is written to the sheet. Sheets reads a typed-in "=..." as a
+ * formula and "$350,000" or "3/2" as a number or date. A leading apostrophe
+ * stores the text exactly as given, and Sheets hides the apostrophe: the
+ * value read back has none (audit B10). Flags stay TRUE/FALSE.
+ */
+function leadCell_(name, val) {
+  if (LEAD_FLAGS.indexOf(name) !== -1) return val ? "TRUE" : "FALSE";
+  if (val === null || val === undefined || val === "") return "";
+  return textCell_(val);
+}
+
+function textCell_(val) {
+  return "'" + String(val);
+}
+
 function rowToProfile_(row, colIdx) {
-  var v = function (name) { return row[colIdx[name]]; };
   var profile = {};
-  LEAD_COLUMNS.forEach(function (name) { profile[name] = v(name); });
-  ["ready_to_book", "confirming_notified", "times_proposed",
-   "follow_up_sent", "listing_link_pending"].forEach(function (name) {
+  LEAD_COLUMNS.forEach(function (name) {
+    var v = colIdx[name] === undefined ? "" : row[colIdx[name]];
+    profile[name] = (v === null || v === undefined) ? "" : v;
+  });
+  LEAD_FLAGS.forEach(function (name) {
     profile[name] = (profile[name] === true || profile[name] === "TRUE" || profile[name] === 1);
   });
-  try {
-    profile.conversation_history = JSON.parse(profile.conversation_history || "[]");
-  } catch (e) {
-    profile.conversation_history = [];
-  }
   return profile;
 }
 
 function emptyProfile_(email) {
-  return {
-    email: email, area: "", budget: "", timeline: "", property_type: "",
-    availability: "", property_reference: "", must_haves: "",
-    ready_to_book: false, confirming_notified: false, times_proposed: false,
-    follow_up_sent: false, listing_link_pending: false, last_updated: "",
-    last_thread_id: "", last_message_id: "", last_subject: "", notes: "",
-    conversation_history: []
-  };
+  var p = {};
+  LEAD_COLUMNS.forEach(function (name) { p[name] = ""; });
+  LEAD_FLAGS.forEach(function (name) { p[name] = false; });
+  p.email = email;
+  return p;
 }
 
 /** Find the 1-based row number for this email, or -1. */
-function findLeadRow_(tab, email) {
+function findLeadRow_(tab, email, colIdx) {
   var last = tab.getLastRow();
   if (last < 2) return -1;
-  var emails = tab.getRange(2, 1, last - 1, 1).getValues();
+  var col = (colIdx || columnIndex_(tab)).email + 1;
+  var emails = tab.getRange(2, col, last - 1, 1).getValues();
   for (var i = 0; i < emails.length; i++) {
     if (String(emails[i][0]).trim().toLowerCase() === email) return i + 2;
   }
@@ -78,30 +110,54 @@ function findLeadRow_(tab, email) {
 function getLead(email) {
   email = String(email).trim().toLowerCase();
   var tab = getLeadsTab_();
-  var rowNum = findLeadRow_(tab, email);
-  if (rowNum === -1) return emptyProfile_(email);
   var colIdx = columnIndex_(tab);
+  var rowNum = findLeadRow_(tab, email, colIdx);
+  if (rowNum === -1) return emptyProfile_(email);
   var row = tab.getRange(rowNum, 1, 1, tab.getLastColumn()).getValues()[0];
   return rowToProfile_(row, colIdx);
 }
 
+/**
+ * Writes the profile's LEAD_COLUMNS cells only. Columns the agent added
+ * (and an old conversation_history column) are never touched: each run of
+ * adjacent lead columns is written with one call.
+ */
 function writeProfile_(tab, profile) {
-  var colIdx = columnIndex_(tab);
-  var rowNum = findLeadRow_(tab, profile.email);
-  var row = LEAD_COLUMNS.map(function (name) {
-    var val = profile[name];
-    if (name === "conversation_history") return JSON.stringify(val || []);
-    if (["ready_to_book", "confirming_notified", "times_proposed",
-         "follow_up_sent", "listing_link_pending"].indexOf(name) !== -1) {
-      return val ? "TRUE" : "FALSE";
-    }
-    return (val === null || val === undefined) ? "" : val;
-  });
+  var colIdx = ensureLeadColumns_(tab);
+  var rowNum = findLeadRow_(tab, profile.email, colIdx);
+  var cells = {};
+  LEAD_COLUMNS.forEach(function (name) { cells[colIdx[name]] = leadCell_(name, profile[name]); });
+  var cols = Object.keys(cells).map(Number).sort(function (a, b) { return a - b; });
+
   if (rowNum === -1) {
+    var row = [];
+    for (var c = 0; c <= cols[cols.length - 1]; c++) row.push(cells.hasOwnProperty(c) ? cells[c] : "");
     tab.appendRow(row);
-  } else {
-    tab.getRange(rowNum, 1, 1, row.length).setValues([row]);
+    return;
   }
+  var runStart = 0;
+  for (var i = 1; i <= cols.length; i++) {
+    if (i === cols.length || cols[i] !== cols[i - 1] + 1) {
+      var vals = cols.slice(runStart, i).map(function (col) { return cells[col]; });
+      tab.getRange(rowNum, cols[runStart] + 1, 1, vals.length).setValues([vals]);
+      runStart = i;
+    }
+  }
+}
+
+/**
+ * Adds today's email to the rolling summary: one line per email, newest
+ * last, quoted replies stripped, at most SUMMARY_SNIPPETS lines and
+ * SUMMARY_MAX_CHARS characters.
+ */
+function rollSummary_(summary, latestEmailBody) {
+  var lines = String(summary || "").split("\n").filter(function (l) { return l.trim(); });
+  var text = stripQuoted_(latestEmailBody).replace(/\s+/g, " ").trim();
+  if (text.length > SUMMARY_SNIPPET_CHARS) text = text.slice(0, SUMMARY_SNIPPET_CHARS - 3) + "...";
+  if (text) lines.push(guardToday_() + ": " + text);
+  lines = lines.slice(-SUMMARY_SNIPPETS);
+  while (lines.length > 1 && lines.join("\n").length > SUMMARY_MAX_CHARS) lines.shift();
+  return lines.join("\n").slice(0, SUMMARY_MAX_CHARS);
 }
 
 /**
@@ -110,11 +166,17 @@ function writeProfile_(tab, profile) {
  * emails is never lost because a later email didn't repeat it.
  * (Port of lead_db.upsert_lead, same rules including the must_haves
  * per-item dedup and the listing_link_pending / ready_to_book computation.)
+ *
+ * `contact` (optional) is what Sources.gs found: { name, phone, source }.
+ * A new name or phone replaces the stored one; the source is kept from the
+ * lead's first email.
  */
-function upsertLead(email, newInfo, latestEmailBody, threadId, messageIdHeader, subject) {
+function upsertLead(email, newInfo, latestEmailBody, threadId, messageIdHeader, subject, contact) {
   email = String(email).trim().toLowerCase();
   newInfo = newInfo || {};
+  contact = contact || {};
   var existing = getLead(email);
+  var now = new Date(ammNow_()).toISOString();
 
   var pick = function (key) {
     var nv = newInfo[key];
@@ -170,11 +232,11 @@ function upsertLead(email, newInfo, latestEmailBody, threadId, messageIdHeader, 
                      merged.property_type && merged.availability);
   }
 
-  var history = existing.conversation_history || [];
-  history.push(latestEmailBody);
-
   var profile = {
     email: email,
+    name: contact.name || existing.name,
+    phone: contact.phone || existing.phone,
+    source: existing.source || contact.source || "",
     area: merged.area, budget: merged.budget, timeline: merged.timeline,
     property_type: merged.property_type, availability: merged.availability,
     property_reference: merged.property_reference, must_haves: merged.must_haves,
@@ -183,12 +245,14 @@ function upsertLead(email, newInfo, latestEmailBody, threadId, messageIdHeader, 
     times_proposed: existing.times_proposed,
     follow_up_sent: false, // every upsert resets this, same as the Python version
     listing_link_pending: listingLinkPending,
-    last_updated: new Date().toISOString(),
+    last_updated: now,
     last_thread_id: threadId || existing.last_thread_id,
     last_message_id: messageIdHeader || existing.last_message_id,
     last_subject: subject || existing.last_subject,
     notes: merged.notes,
-    conversation_history: history
+    summary: rollSummary_(existing.summary, latestEmailBody),
+    first_seen_at: existing.first_seen_at || now,
+    last_inbound_at: now
   };
 
   writeProfile_(getLeadsTab_(), profile);
@@ -207,13 +271,22 @@ function markFollowUpSent(email) {
   var p = getLead(email); p.follow_up_sent = true; writeProfile_(getLeadsTab_(), p);
 }
 
+/** After a draft starts a new conversation: later drafts reply in its thread. */
+function setLeadThread(email, threadId, subject) {
+  var p = getLead(email);
+  p.last_thread_id = threadId;
+  p.last_message_id = "";
+  if (subject) p.last_subject = subject;
+  writeProfile_(getLeadsTab_(), p);
+}
+
 /**
  * Leads that are ready, were already sent proposed times, never confirmed,
  * and haven't heard from us in `days` days. (Port of get_stale_ready_leads)
  */
 function getStaleReadyLeads(days) {
   days = days || 2;
-  var cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  var cutoff = new Date(ammNow_() - days * 24 * 60 * 60 * 1000);
   var tab = getLeadsTab_();
   var last = tab.getLastRow();
   if (last < 2) return [];
