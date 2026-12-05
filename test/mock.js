@@ -10,7 +10,7 @@ const REPO = path.resolve(__dirname, "..");
 // Apps Script runs each file's top-level code in project file order, and
 // Drafting.gs / CalendarMatcher.gs read VOICE_GUIDE at load time, so the
 // order is explicit. Any .gs file not listed here fails loudly.
-const GS_ORDER = ["Voice.gs", "Guard.gs", "Claude.gs", "Extractor.gs", "LeadDB.gs",
+const GS_ORDER = ["Voice.gs", "Guard.gs", "Claude.gs", "Sources.gs", "Filter.gs", "Intake.gs", "Extractor.gs", "LeadDB.gs",
   "Drafting.gs", "CalendarMatcher.gs", "Code.gs", "Setup.gs"];
 
 function gsFiles() {
