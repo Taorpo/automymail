@@ -35,7 +35,12 @@ function makeSheet(name, state) {
     setName: (n) => { sheet.name = n; },
     getLastRow: () => rows.length,
     getLastColumn: () => rows.reduce((m, r) => Math.max(m, r.length), 0),
-    appendRow: (r) => { fail("appendRow"); checkCells([r]); rows.push(r.slice()); },
+    // A new spreadsheet's tab has 26 columns. appendRow grows it; a range
+    // past the last column throws, as in Sheets.
+    _maxCols: 26,
+    getMaxColumns: () => sheet._maxCols,
+    insertColumnsAfter: (after, n) => { sheet._maxCols += n; },
+    appendRow: (r) => { fail("appendRow"); checkCells([r]); rows.push(r.slice()); sheet._maxCols = Math.max(sheet._maxCols, r.length); },
     setFrozenRows: () => {},
     deleteRows: (start, n) => { fail("deleteRows"); rows.splice(start - 1, n); },
     getRange: (row, col, numRows, numCols) => ({
@@ -56,6 +61,7 @@ function makeSheet(name, state) {
       setValues: (vals) => {
         fail("setValues");
         checkCells(vals);
+        if (col - 1 + vals[0].length > sheet._maxCols) throw new Error("The coordinates of the range are outside the dimensions of the sheet.");
         vals.forEach((line, i) => {
           const r = row - 1 + i;
           while (rows.length <= r) rows.push([]);
@@ -105,7 +111,11 @@ function makeMessage(opts) {
     getDate: () => m._date,
     getThread: () => m._thread,
     markRead: () => { m._read = true; },
-    isUnread: () => !m._read
+    isUnread: () => !m._read,
+    isDraft: () => m._labelIds.indexOf("DRAFT") !== -1,
+    isInTrash: () => m._labelIds.indexOf("TRASH") !== -1,
+    isInChats: () => m._labelIds.indexOf("CHAT") !== -1,
+    isInInbox: () => m._labelIds.indexOf("INBOX") !== -1
   };
   return m;
 }
@@ -117,6 +127,7 @@ function makeThread(id, messages) {
     getMessages: () => messages,
     addLabel: (label) => { if (t._labels.indexOf(label.getName()) === -1) t._labels.push(label.getName()); return t; },
     getLabels: () => t._labels.map((n) => ({ getName: () => n })),
+    isInSpam: () => messages.some((m) => m._labelIds.indexOf("SPAM") !== -1),
     _last: () => messages.reduce((d, m) => (m._date > d ? m._date : d), new Date(0))
   };
   messages.forEach((m) => { m._thread = t; });
@@ -164,7 +175,7 @@ function build(opts) {
   opts = opts || {};
   const state = {
     logs: [], fetches: [], drafts: [], sent: [], props: {}, sleeps: [], labels: {},
-    threads: opts.threads || [], events: opts.events || [],
+    threads: (opts.threads || []).slice(), events: opts.events || [],
     activeUser: opts.activeUser === undefined ? "agent@synthetic.invalid" : opts.activeUser,
     effectiveUser: opts.effectiveUser === undefined ? "agent@synthetic.invalid" : opts.effectiveUser,
     profileEmail: opts.profileEmail === undefined ? "agent@synthetic.invalid" : opts.profileEmail,
@@ -218,7 +229,10 @@ function build(opts) {
         return hits.slice(start, start + max);
       },
       sendEmail: (to, subj, body) => state.sent.push({ to, subj, body }),
-      getMessageById: (id) => allMessages(state).find((m) => m.getId() === id) || null,
+      getMessageById: (id) => {
+        if (state.messageFail && state.messageFail(id)) throw new Error("Service error: Gmail (synthetic, " + id + ")");
+        return allMessages(state).find((m) => m.getId() === id) || null;
+      },
       getUserLabelByName: (n) => state.labels[n] || null,
       createLabel: (n) => { state.labels[n] = { getName: () => n }; return state.labels[n]; }
     },
@@ -238,13 +252,15 @@ function build(opts) {
         const page = added.slice(offset, offset + size);
         const out = { historyId: String(state.historyCounter) };
         if (page.length) {
-          out.history = page.map((m) => ({ id: String(m._historyId), messagesAdded: [{ message: {
-            id: m.getId(), threadId: m._thread.getId(), labelIds: m._labelIds.slice() } }] }));
+          // Google documents only id and threadId on these messages; historyOmitLabels models that.
+          out.history = page.map((m) => ({ id: String(m._historyId), messagesAdded: [{ message: Object.assign(
+            { id: m.getId(), threadId: m._thread.getId() }, state.historyOmitLabels ? {} : { labelIds: m._labelIds.slice() }) }] }));
         }
         if (offset + size < added.length) out.nextPageToken = String(offset + size);
         return out;
       } },
       Messages: { list: (user, args) => {
+        state.searchCalls = (state.searchCalls || 0) + 1;
         const hits = allMessages(state).filter((m) => matchesQuery(state, m, args.q)).sort((a, b) => b._date - a._date);
         const offset = Number(args.pageToken || 0);
         const size = Number(args.maxResults || 100);
@@ -257,7 +273,8 @@ function build(opts) {
       Drafts: { create: (res) => {
       if (state.draftCreate) state.draftCreate(res);
       const raw = Buffer.from(res.message.raw.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
-      const d = { id: "d" + (state.drafts.length + 1), raw, threadId: res.message.threadId };
+      // A draft with no threadId starts a new thread, as in Gmail.
+      const d = { id: "d" + (state.drafts.length + 1), raw, threadId: res.message.threadId || "dthread" + (state.drafts.length + 1) };
       state.drafts.push(d);
       return { id: d.id, message: { id: "dm" + state.drafts.length, threadId: d.threadId } };
     } } } },
@@ -303,10 +320,16 @@ function build(opts) {
   vm.runInContext("setup()", ctx);
   const h = { ctx, state, run: (code) => vm.runInContext(code, ctx) };
   // Test helpers.
-  h.processedIds = () => state.ss.getSheetByName("processed").rows.slice(1).map((r) => r[0]);
-  h.leadRows = () => state.ss.getSheetByName("leads").rows.slice(1);
+  // What a person sees in the sheet: Sheets hides a leading apostrophe.
+  h.shown = (v) => (typeof v === "string" && v[0] === "'" ? v.slice(1) : v);
+  h.processedIds = () => state.ss.getSheetByName("processed").rows.slice(1).map((r) => h.shown(r[0]));
+  h.leadRows = () => state.ss.getSheetByName("leads").rows.slice(1).map((r) => r.map(h.shown));
+  h.leadHeaders = () => state.ss.getSheetByName("leads").rows[0].slice();
   // Delivers new mail after build: the threads join the mailbox with new history ids.
   h.deliver = (...threads) => { threads.forEach((t) => state.threads.push(t)); assignHistory(state, threads); };
+  // The To: and Subject: lines of each draft, for checking who a draft goes to.
+  h.draftHeader = (d, name) => ((d.raw.split("\r\n").find((l) => l.indexOf(name + ": ") === 0) || "").slice(name.length + 2));
+  h.draftTo = () => state.drafts.map((d) => h.draftHeader(d, "To"));
   h.setNow = (ms) => { ctx.__nowMs = ms; vm.runInContext("ammNow_ = function () { return __nowMs; };", ctx); };
   return h;
 }
