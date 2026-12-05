@@ -75,6 +75,8 @@ Third-party and vendor pages are labeled as such.
 | [LockService](https://developers.google.com/apps-script/reference/lock/lock-service) | Script lock | Fetched |
 | [Range class](https://developers.google.com/apps-script/reference/spreadsheet/range) | Writing values | Fetched |
 | [Gmail API: synchronizing clients](https://developers.google.com/workspace/gmail/api/guides/sync) | history.list, full-sync fallback, history kept "at least one week" | Fetched |
+| [Gmail API: users.history.list](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.history/list) | Out-of-date `startHistoryId` "typically returns an HTTP 404"; `maxResults` default 100, max 500; history ids "typically valid for at least a week, but in some rare circumstances ... only a few hours"; only `id` and `threadId` documented on returned messages | Fetched Dec 5, 2026 (step b) |
+| [Gmail API: users.messages.list](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/list) | `maxResults` default 100, max 500; `includeSpamTrash` default not stated | Fetched Dec 5, 2026 (step b) |
 | [Gmail API scopes](https://developers.google.com/workspace/gmail/api/auth/scopes) | `gmail.modify` is restricted | Fetched |
 | [Restricted scope verification](https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification) | Annual security assessment (CASA), reverify every 12 months, personal-use exception | Fetched |
 | [Unverified apps (Google Cloud help)](https://support.google.com/cloud/answer/7454865) | Unverified app screen; 100-new-user cap | Fetched |

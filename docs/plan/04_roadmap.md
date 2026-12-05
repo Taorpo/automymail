@@ -12,7 +12,7 @@ Two lanes, **L = License/Agent** and **A = AutoMyMail**. **School is fixed and w
 | Spring break | Week of Mar 15. I assume 20 h; **confirm** (lifeguard shifts?) | UCF calendar; `06` C-section |
 | Summer from May 10 | I assume 15 h/week; **confirm** | `06` C-section |
 | AutoMyMail coding starts | Only after you say **go**. This plan assumes go by Dec 14. | Your rule |
-| **Decided Dec 5** | **Option B** (activate ~May 24). Go on step a given. Claude writes the code; your lane-A hours go to reviewing, running the tests, and deploying to the test account. | `00` decisions |
+| **Decided Dec 5** | **Option B** (activate ~May 24). Go on steps a and b given; both built Dec 5 (`2.0.0-alpha.1`, `alpha.2`, see `CHANGELOG.md`), ahead of the week-by-week plan below. Claude writes the code; your lane-A hours go to reviewing, running the tests, and deploying to the test account. | `00` decisions |
 
 ## Milestones
 

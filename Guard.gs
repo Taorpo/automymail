@@ -24,7 +24,7 @@
  * Every setting can be overridden in Script Properties (same name).
  */
 
-var AMM_VERSION = "2.0.0-alpha.1";
+var AMM_VERSION = "2.0.0-alpha.2";
 
 var GUARD_DEFAULTS = {
   DAILY_CAP_USD: 1.00,      // about 3x a busy solo agent's day on today's models
