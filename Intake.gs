@@ -82,11 +82,8 @@ function intakeNewMessageIds_() {
   var p = guardProps_();
   var start = p.getProperty(PROP_HISTORY_ID);
   if (!start) {
-    // First run: remember where history starts BEFORE searching, so mail
-    // arriving between the two calls is picked up next run, not lost.
-    p.setProperty(PROP_HISTORY_ID, String(Gmail.Users.getProfile("me").historyId));
     Logger.log("First run: looking at the last 2 days of inbox mail.");
-    return intakeFallbackIds_();
+    return intakeCatchUp_();
   }
 
   var ids = [];
@@ -100,13 +97,13 @@ function intakeNewMessageIds_() {
       resp = Gmail.Users.History.list("me", args);
     } catch (e) {
       if (!intakeHistoryExpired_(e)) throw e;
-      p.setProperty(PROP_HISTORY_ID, String(Gmail.Users.getProfile("me").historyId));
+      var ids2 = intakeCatchUp_();
       guardAlert_("history_reset", "AutoMyMail caught up from a search", [
         "Gmail no longer had the change history AutoMyMail needed (this happens after a long pause).",
         "It looked at the last 2 days of inbox mail instead. Anything older that arrived while it",
         "was stopped was NOT looked at: check your inbox for leads without a draft."
       ].join("\n"));
-      return intakeFallbackIds_();
+      return ids2;
     }
     (resp.history || []).forEach(function (h) {
       (h.messagesAdded || []).forEach(function (a) {
@@ -125,10 +122,26 @@ function intakeNewMessageIds_() {
   return ids;
 }
 
-/** Gmail answers 404 "not found" when the start history id is too old. */
+/**
+ * The 2-day search, starting history from now. History's position is read
+ * BEFORE the search, so mail arriving in between is picked up next run, and
+ * saved only AFTER it, so a failed search is simply tried again next run.
+ */
+function intakeCatchUp_() {
+  var historyId = String(Gmail.Users.getProfile("me").historyId);
+  var ids = intakeFallbackIds_();
+  guardProps_().setProperty(PROP_HISTORY_ID, historyId);
+  return ids;
+}
+
+/**
+ * Gmail answers 404 when the start history id is too old. The exact error
+ * text Apps Script surfaces for it is UNVERIFIED (confirm in step c); an
+ * error this doesn't match reaches the agent as a run alert every run.
+ */
 function intakeHistoryExpired_(e) {
   var msg = String(e && e.message || e);
-  return /not ?found|404/i.test(msg);
+  return /not ?found|404|startHistoryId/i.test(msg);
 }
 
 /**

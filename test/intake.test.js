@@ -171,3 +171,15 @@ test("I10 a message deleted before the run is skipped quietly", () => {
   assert.deepEqual(h.pending(), []);
   assert.equal(h.state.sent.length, 0);
 });
+
+test("I11 a failed first-run search is simply tried again next run; nothing is skipped", () => {
+  const ts = leadThreads(2);
+  const h = setup({ threads: ts });
+  h.state.searchFail = () => true;
+  h.runs(1);
+  assert.equal(h.state.props.AMM_HISTORY_ID, undefined, "history position not saved yet");
+  assert.equal(h.alerts(/hit an error/).length, 1);
+  h.state.searchFail = null;
+  h.runs(1);
+  assert.deepEqual(h.processedIds(), ids(ts).reverse());
+});

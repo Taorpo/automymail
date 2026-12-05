@@ -45,7 +45,7 @@ live account (step c).
   - `summary`
   - `first_seen_at`
   - `last_inbound_at`
-- Tests: 122, up from 74. Rules eval: `node test/eval_rules.js`, on 85 synthetic emails.
+- Tests: 123, up from 74. Rules eval: `node test/eval_rules.js`, on 85 synthetic emails.
 
 ### Changed
 - **Leads are keyed on the person, not the From address.** Two portal leads no longer merge into one row.
@@ -85,6 +85,7 @@ live account (step c).
 - **Unconfirmed Gmail details** (step c):
   - Whether history records carry label ids. The code doesn't rely on it.
   - What `GmailApp.getMessageById` does for a deleted message. The code retries it, then parks it with an alert.
+  - The exact error text for history Gmail no longer has. A different text would stop intake, with an alert each hour, until the code is updated.
   - That a draft's thread is kept when it's sent.
 - **Phone-only leads** aren't saved to the sheet. They go to review, with the phone number in the alert.
 - **Duplicate drafts after a failed send.** If the showing-confirmed email to you fails after the draft was saved, the email is retried and drafted again. This also happened in 1.0.0.

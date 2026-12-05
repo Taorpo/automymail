@@ -261,6 +261,7 @@ function build(opts) {
       } },
       Messages: { list: (user, args) => {
         state.searchCalls = (state.searchCalls || 0) + 1;
+        if (state.searchFail && state.searchFail()) throw new Error("Service error: Gmail (synthetic search failure)");
         const hits = allMessages(state).filter((m) => matchesQuery(state, m, args.q)).sort((a, b) => b._date - a._date);
         const offset = Number(args.pageToken || 0);
         const size = Number(args.maxResults || 100);
