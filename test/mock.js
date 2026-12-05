@@ -37,6 +37,7 @@ function makeSheet(name, state) {
     getLastColumn: () => rows.reduce((m, r) => Math.max(m, r.length), 0),
     appendRow: (r) => { fail("appendRow"); checkCells([r]); rows.push(r.slice()); },
     setFrozenRows: () => {},
+    deleteRows: (start, n) => { fail("deleteRows"); rows.splice(start - 1, n); },
     getRange: (row, col, numRows, numCols) => ({
       getValues: () => {
         const out = [];
@@ -45,7 +46,8 @@ function makeSheet(name, state) {
           const line = [];
           for (let j = 0; j < (numCols || 1); j++) {
             const v = src[col - 1 + j];
-            line.push(v === undefined ? "" : v);
+            // Sheets stores "'=x" as the text "=x": the apostrophe isn't part of the value.
+            line.push(v === undefined ? "" : (typeof v === "string" && v[0] === "'" ? v.slice(1) : v));
           }
           out.push(line);
         }
@@ -91,11 +93,13 @@ function makeMessage(opts) {
   const m = {
     _id: id, _read: !!opts.read, _from: opts.from, _subject: opts.subject || "(subj)",
     _body: opts.body || "", _date: opts.date || new Date(), _replyTo: opts.replyTo || "",
-    _thread: null,
+    _thread: null, _historyId: 0,
+    _labelIds: opts.labelIds || (opts.sent ? ["SENT"] : ["INBOX"]),
+    _headers: Object.keys(opts.headers || {}).reduce((o, k) => { o[k.toLowerCase()] = opts.headers[k]; return o; }, {}),
     getId: () => id,
     getFrom: () => m._from,
     getSubject: () => m._subject,
-    getHeader: (h) => (h === "Message-ID" ? "<" + id + "@synthetic.invalid>" : ""),
+    getHeader: (h) => (String(h).toLowerCase() === "message-id" ? "<" + id + "@synthetic.invalid>" : (m._headers[String(h).toLowerCase()] || "")),
     getPlainBody: () => m._body,
     getReplyTo: () => m._replyTo,
     getDate: () => m._date,
@@ -124,12 +128,48 @@ function defaultClaude() {
   return { text: "Draft body.\n\nTalk soon," };
 }
 
+// Gmail's mailbox history: every delivered message gets the next history id.
+function assignHistory(state, threads) {
+  const msgs = [];
+  threads.forEach((t) => t._messages.forEach((m) => { if (!m._historyId) msgs.push(m); }));
+  msgs.sort((a, b) => a._date - b._date);
+  msgs.forEach((m) => { m._historyId = ++state.historyCounter; });
+}
+
+function allMessages(state) {
+  const out = [];
+  state.threads.forEach((t) => t._messages.forEach((m) => out.push(m)));
+  return out;
+}
+
+// Supports the handful of Gmail search operators the code uses.
+function matchesQuery(state, m, q) {
+  return String(q || "").split(/\s+/).filter(Boolean).every((tok) => {
+    const neg = tok[0] === "-";
+    const t = neg ? tok.slice(1) : tok;
+    let hit;
+    const nd = t.match(/^newer_than:(\d+)d$/);
+    if (nd) hit = m._date > new Date(state.now.getTime() - Number(nd[1]) * 864e5);
+    else if (t === "in:inbox") hit = m._labelIds.indexOf("INBOX") !== -1;
+    else if (t === "in:sent") hit = m._labelIds.indexOf("SENT") !== -1;
+    else if (t === "in:drafts") hit = m._labelIds.indexOf("DRAFT") !== -1;
+    else if (t === "in:chats") hit = m._labelIds.indexOf("CHAT") !== -1;
+    else if (t === "is:unread") hit = m.isUnread();
+    else throw new Error("mock search: unsupported operator " + t);
+    return neg ? !hit : hit;
+  });
+}
+
 function build(opts) {
   opts = opts || {};
   const state = {
     logs: [], fetches: [], drafts: [], sent: [], props: {}, sleeps: [], labels: {},
     threads: opts.threads || [], events: opts.events || [],
     activeUser: opts.activeUser === undefined ? "agent@synthetic.invalid" : opts.activeUser,
+    effectiveUser: opts.effectiveUser === undefined ? "agent@synthetic.invalid" : opts.effectiveUser,
+    profileEmail: opts.profileEmail === undefined ? "agent@synthetic.invalid" : opts.profileEmail,
+    historyCounter: 1000,
+    historyFloor: 0, // history ids below this are "too old": history.list returns 404
     claude: opts.claude || defaultClaude,
     draftCreate: opts.draftCreate || null,
     sheetFail: opts.sheetFail || null,
@@ -138,6 +178,7 @@ function build(opts) {
     now: opts.now || new Date()
   };
   state.ss = makeSpreadsheet(state);
+  assignHistory(state, state.threads);
   if (!opts.noKey) state.props.ANTHROPIC_API_KEY = "sk-ant-synthetic-not-a-key";
   if (opts.agentEmailProp) state.props.AGENT_EMAIL = opts.agentEmailProp;
   Object.assign(state.props, opts.props || {});
@@ -166,6 +207,7 @@ function build(opts) {
     SpreadsheetApp: { openById: () => state.ss, create: () => state.ss },
     Session: {
       getActiveUser: () => ({ getEmail: () => state.activeUser }),
+      getEffectiveUser: () => ({ getEmail: () => state.effectiveUser }),
       getScriptTimeZone: () => "America/New_York"
     },
     GmailApp: {
@@ -176,12 +218,43 @@ function build(opts) {
         return hits.slice(start, start + max);
       },
       sendEmail: (to, subj, body) => state.sent.push({ to, subj, body }),
+      getMessageById: (id) => allMessages(state).find((m) => m.getId() === id) || null,
       getUserLabelByName: (n) => state.labels[n] || null,
       createLabel: (n) => { state.labels[n] = { getName: () => n }; return state.labels[n]; }
     },
     // The Advanced Gmail service returns plain REST resources (fields, no
     // getter methods): a Draft is { id, message: { id, threadId } }.
-    Gmail: { Users: { Drafts: { create: (res) => {
+    Gmail: { Users: {
+      getProfile: () => ({ emailAddress: state.profileEmail, historyId: String(state.historyCounter) }),
+      History: { list: (user, args) => {
+        state.historyCalls = (state.historyCalls || 0) + 1;
+        const start = Number(args.startHistoryId);
+        if (!start || start < state.historyFloor) {
+          throw new Error("API call to gmail.users.history.list failed with error: Requested entity was not found.");
+        }
+        const added = allMessages(state).filter((m) => m._historyId > start).sort((a, b) => a._historyId - b._historyId);
+        const offset = Number(args.pageToken || 0);
+        const size = Number(args.maxResults || 100);
+        const page = added.slice(offset, offset + size);
+        const out = { historyId: String(state.historyCounter) };
+        if (page.length) {
+          out.history = page.map((m) => ({ id: String(m._historyId), messagesAdded: [{ message: {
+            id: m.getId(), threadId: m._thread.getId(), labelIds: m._labelIds.slice() } }] }));
+        }
+        if (offset + size < added.length) out.nextPageToken = String(offset + size);
+        return out;
+      } },
+      Messages: { list: (user, args) => {
+        const hits = allMessages(state).filter((m) => matchesQuery(state, m, args.q)).sort((a, b) => b._date - a._date);
+        const offset = Number(args.pageToken || 0);
+        const size = Number(args.maxResults || 100);
+        const out = { resultSizeEstimate: hits.length };
+        const page = hits.slice(offset, offset + size);
+        if (page.length) out.messages = page.map((m) => ({ id: m.getId(), threadId: m._thread.getId() }));
+        if (offset + size < hits.length) out.nextPageToken = String(offset + size);
+        return out;
+      } },
+      Drafts: { create: (res) => {
       if (state.draftCreate) state.draftCreate(res);
       const raw = Buffer.from(res.message.raw.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
       const d = { id: "d" + (state.drafts.length + 1), raw, threadId: res.message.threadId };
@@ -232,6 +305,8 @@ function build(opts) {
   // Test helpers.
   h.processedIds = () => state.ss.getSheetByName("processed").rows.slice(1).map((r) => r[0]);
   h.leadRows = () => state.ss.getSheetByName("leads").rows.slice(1);
+  // Delivers new mail after build: the threads join the mailbox with new history ids.
+  h.deliver = (...threads) => { threads.forEach((t) => state.threads.push(t)); assignHistory(state, threads); };
   h.setNow = (ms) => { ctx.__nowMs = ms; vm.runInContext("ammNow_ = function () { return __nowMs; };", ctx); };
   return h;
 }
