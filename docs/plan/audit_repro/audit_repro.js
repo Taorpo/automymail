@@ -1,6 +1,6 @@
 // Reproduces suspected AutoMyMail defects against the real .gs source.
-// Synthetic data only; Claude and Gmail are stubbed. Run: node audit_repro.js
-const { build, makeMessage, makeThread } = require("./mock");
+// Synthetic data only; Claude and Gmail are stubbed. Run: node docs/plan/audit_repro/audit_repro.js
+const { build, makeMessage, makeThread } = require("../../../test/mock");
 
 const results = [];
 function report(name, ok, detail) {
@@ -213,6 +213,24 @@ const extractNewLead = (fields) => (call) => (call.kind === "extract"
   report("model 404 (retired) or bad key -> lead email marked processed + read, no draft, no alert; non-retriable error retried",
     processed === 1 && !ms[0].isUnread() && h.state.sent.length === 0 && h.state.fetches.length === 2,
     "processed=" + processed + ", marked read=" + !ms[0].isUnread() + ", API attempts=" + h.state.fetches.length + ", alerts=" + h.state.sent.length);
+})();
+
+// 15. A7: the Advanced Gmail service returns a plain Draft resource ({ id, message }), so
+// draft.getId() throws right after the draft is saved and the "showing confirmed" alert never goes out.
+// (The mock models the documented REST shape; confirm once on a throwaway Apps Script project.)
+(function () {
+  const t = makeThread("c", [makeMessage({ from: "Jo <jo@buyer.example>", body: "Saturday at 1 works, see you then", date: hoursAgo(1) })]);
+  const h = build({ threads: [t], claude: (c) => (c.kind === "extract"
+    ? { text: JSON.stringify({ intent: "confirming_time", area: null, budget: null, timeline: null, property_type: null,
+        availability: "Saturday 1pm", property_reference: null, must_haves: null, vague_listing_reference: false,
+        ready_to_book: false, notes: null }) }
+    : { text: "See you Saturday.\n\nTalk soon," }) });
+  h.run("upsertLead('jo@buyer.example', {}, 'earlier', 'c', '<x@y>', 's'); markTimesProposed('jo@buyer.example')");
+  h.run("processNewEmails()");
+  const crashed = h.state.logs.some((l) => /getId/.test(l));
+  report("A7: draft.getId() on a plain Draft resource crashes; confirmation summary never sent",
+    h.state.drafts.length === 1 && h.state.sent.length === 0 && crashed,
+    "drafts=" + h.state.drafts.length + ", agent summaries sent=" + h.state.sent.length + ", getId error logged=" + crashed);
 })();
 
 console.log("\n" + results.filter((r) => r.reproduced).length + "/" + results.length + " reproduced");

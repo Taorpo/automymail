@@ -1,0 +1,10 @@
+{
+  "name": "automymail",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AI lead follow-up assistant for real estate agents, on Google Apps Script",
+  "scripts": {
+    "test": "node test/run.js",
+    "audit": "node docs/plan/audit_repro/audit_repro.js"
+  }
+}

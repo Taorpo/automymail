@@ -1,0 +1,4 @@
+# clasp pushes only the Apps Script source. Never push tests, docs or Node tooling.
+**/**
+!*.gs
+!appsscript.json
