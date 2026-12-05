@@ -1,5 +1,7 @@
 # 00 — Executive summary (read this first)
 
+> **New here or lost?** Read [`START_HERE.md`](START_HERE.md) first: the whole plan as plain, numbered steps (updated Dec 5 after steps a and b were built).
+
 Written Fri Dec 4, 2026. Plan window: now → Sun May 30, 2027. School comes first. Kill rule **K12**: AutoMyMail drops to 0 hours before the scholarship's 6-credit minimum is ever at risk.
 
 ## The plan in one paragraph
