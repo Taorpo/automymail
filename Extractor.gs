@@ -63,23 +63,25 @@ var EXTRACTOR_SYSTEM_PROMPT = [
 ].join("\n");
 
 /**
- * Returns the parsed lead info dict, or null when extraction failed
- * entirely (bad JSON or the API call failed even after the retry).
- * A null is treated as "unrelated" upstream — never draft a reply off it.
+ * Returns the parsed lead info. Never returns "unknown" silently: if the API
+ * call fails, its classified error is thrown as-is (see Claude.gs), and if
+ * the answer is cut off or isn't a usable JSON object, an "item" error is
+ * thrown so the email is retried and, after MAX_ATTEMPTS, parked for review.
  */
 function extractLeadInfo(emailText) {
-  var result;
-  try {
-    result = callClaude_(EXTRACTOR_SYSTEM_PROMPT, emailText, MODEL_HAIKU, 500);
-  } catch (e) {
-    Logger.log("ERROR: Claude API call failed twice in a row, giving up on this email: " + e.message);
-    return null;
+  var result = callClaude_(EXTRACTOR_SYSTEM_PROMPT, emailText, MODEL_HAIKU, 500);
+  if (result.stopReason === "max_tokens") {
+    throw ammError_("item", "the extractor's answer was cut off by max_tokens");
   }
+  var parsed;
   try {
-    return JSON.parse(stripMarkdownFence_(result.text));
+    parsed = JSON.parse(stripMarkdownFence_(result.text));
   } catch (e) {
-    Logger.log("WARNING: Claude did not return valid JSON. Raw output was:");
-    Logger.log(result.text);
-    return null;
+    Logger.log("WARNING: Claude did not return valid JSON. Start of output: " + String(result.text).slice(0, 200));
+    throw ammError_("item", "the extractor did not return valid JSON");
   }
+  if (!parsed || typeof parsed !== "object" || typeof parsed.intent !== "string") {
+    throw ammError_("item", "the extractor's JSON has no intent");
+  }
+  return parsed;
 }
