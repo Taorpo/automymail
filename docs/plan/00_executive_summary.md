@@ -41,6 +41,13 @@ Honest odds:
 | 4 | **Approve the narrowed v2 scope** and say **"go"** on step a (Guard: cap, kill switch, error classes, no markRead, lock, alerts; plus the Node test harness). | **Approve.** Step a is ~14 h and fixes the lost-lead and runaway-cost risks. Nothing else matters until it's done. | Sun Dec 13 (keeps week 2 on plan) |
 | 5 | **API key and pricing.** Your Anthropic org with a per-client workspace and spend limit, founding price **$99 setup + $39/mo** flat. Or: the client's own key and/or different pricing. | **Your org, flat pricing, never per-lead or per-deal** until the attorney answers A1/A2 (`06`). Allow the client's own key if a broker requires it. | Before the first pilot (~wk 19) |
 
+### Decisions recorded (Sat Dec 5, 2026)
+1. **Option B.** Pass the exam in February, keep the license inactive, and activate the week of May 24.
+2. Brokerage: **training plus a named investor mentor, with low fixed monthly costs.** Written AutoMyMail approval is required.
+3. **Sell AutoMyMail outside your own office first,** and only after the clean 14-day run, broker approval, and the attorney consult.
+4. **Approved.** This is the go for step a.
+5. **Your Anthropic org with a spend limit per client, flat $99 + $39/mo founding price.** No per-lead or per-deal pricing.
+
 ## Next 7 days (Fri Dec 4 – Fri Dec 11; finals run to Dec 10, so keep these small)
 
 | When | Do | Time | Cost | Done when |
